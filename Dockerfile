@@ -1,14 +1,9 @@
 FROM node:22-alpine
 
-RUN npm install -g pnpm
-
 WORKDIR /app
 
-COPY package.json pnpm-lock.yaml* .npmrc* ./
-
-RUN pnpm install --no-frozen-lockfile || true
-RUN pnpm approve-builds --all
-RUN pnpm install --no-frozen-lockfile
+COPY package*.json .npmrc* ./
+RUN npm ci
 
 COPY . .
 

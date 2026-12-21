@@ -32,13 +32,17 @@ export const verifyPaystackSignature = (req: Request, res: Response, next: NextF
   const secret = process.env.PAYSTACK_SECRET_KEY;
 
   if (!signature || !secret) return res.sendStatus(403);
+  const rawBody = (req as Request & { rawBody?: Buffer }).rawBody;
+  if (!rawBody) return res.sendStatus(403);
 
   const hash = crypto
     .createHmac('sha512', secret)
-    .update(JSON.stringify(req.body))
+    .update(rawBody)
     .digest('hex');
 
-  if (hash === signature) {
+  const supplied = Buffer.from(String(signature), 'utf8');
+  const expected = Buffer.from(hash, 'utf8');
+  if (supplied.length === expected.length && crypto.timingSafeEqual(supplied, expected)) {
     next();
   } else {
     res.sendStatus(403); 

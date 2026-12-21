@@ -9,6 +9,7 @@ services:
       - PORT=3000
     volumes:
       - ./src:/app/src
+    command: ["node_modules/.bin/tsx", "src/server.ts"]
     depends_on:
       db:
         condition: service_healthy
@@ -16,10 +17,11 @@ services:
   db:
     image: postgres:16-alpine
     ports:
-      - "5432:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     environment:
-      - POSTGRES_USER=postgres
-      - POSTGRES_PASSWORD=postgres
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-car_lease_db}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:

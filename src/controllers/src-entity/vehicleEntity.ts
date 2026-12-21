@@ -7,7 +7,8 @@ import {
   DeleteDateColumn,
   ManyToOne,
   JoinColumn,
-  Index
+  Index,
+  Check
 } from 'typeorm';
 import { User } from './userEntity';
 
@@ -24,6 +25,10 @@ export enum TransmissionType {
 }
 
 @Entity('vehicles')
+@Check('"dailyPrice" > 0')
+@Check('"year" >= 1886')
+@Check('"minRentDays" >= 1')
+@Check('"maxRentDays" >= "minRentDays"')
 export class Vehicle {
   @PrimaryGeneratedColumn('uuid')
   id!: string;

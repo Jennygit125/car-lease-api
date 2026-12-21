@@ -18,7 +18,7 @@ export const addReview = async (req: Request, res: Response) => {
 
     // Ensure rating is valid (1 - 5 stars)
     const starRating = Number(rating);
-    if (isNaN(starRating) || starRating < 1 || starRating > 5) {
+    if (!Number.isInteger(starRating) || starRating < 1 || starRating > 5) {
       return res.status(400).json({ message: 'Rating must be an integer between 1 and 5.' });
     }
 
@@ -29,6 +29,17 @@ export const addReview = async (req: Request, res: Response) => {
     const vehicle = await vehicleRepo.findOne({ where: { id: vehicleId } });
     if (!vehicle) {
       return res.status(404).json({ message: 'Vehicle not found.' });
+    }
+
+    const completedBooking = await AppDataSource.getRepository(entity.Booking).findOne({
+      where: {
+        customerId: userId,
+        vehicleId,
+        status: entity.BookingStatus.COMPLETED,
+      },
+    });
+    if (!completedBooking) {
+      return res.status(403).json({ message: 'Reviews require a completed booking.' });
     }
 
     // Double-check if the user already reviewed this vehicle to prevent spam

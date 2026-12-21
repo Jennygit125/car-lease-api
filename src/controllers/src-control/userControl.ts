@@ -26,8 +26,8 @@ export const signUp = async (req: Request, res: Response) => {
       return res.status(400).json({ message: "Invalid email address" });
     }
 
-    if (String(password).length < 6) {
-      return res.status(400).json({ message: "Password must be at least 6 characters" });
+    if (String(password).length < 12) {
+      return res.status(400).json({ message: "Password must be at least 12 characters" });
     }
 
     const userRepo = AppDataSource.getRepository(entity.User);
@@ -60,6 +60,9 @@ export const signUp = async (req: Request, res: Response) => {
 
     const token = jwt.sign(info, process.env.JWT_SECRET, {
       expiresIn: (process.env.JWT_EXPIRES_IN || "1d") as any,
+      issuer: process.env.JWT_ISSUER,
+      audience: process.env.JWT_AUDIENCE,
+      algorithm: "HS256",
     });
 
     return res.status(201).json({
@@ -88,6 +91,9 @@ export const signUp = async (req: Request, res: Response) => {
 export const signIn = async (req: Request, res: Response) => {
   const { email, password } = req.body||{};
   try {
+    if (!process.env.JWT_SECRET) {
+      return res.status(500).json({ success: false, message: "Server misconfiguration: auth secret missing" });
+    }
     if (!email || !password) {
       return res.status(400).json({
         success: false,
@@ -115,6 +121,12 @@ export const signIn = async (req: Request, res: Response) => {
         message: "Invalid email or password"
       });
     }
+    if (!user.isActive || user.deletedAt) {
+      return res.status(403).json({
+        success: false,
+        message: "Account is inactive"
+      });
+    }
 
     // Create a clean, simple object for the payload
     const info = {
@@ -125,9 +137,12 @@ export const signIn = async (req: Request, res: Response) => {
     //Pass the info and cast the options
     const token = jwt.sign(
       info, 
-      process.env.JWT_SECRET as string, 
+      process.env.JWT_SECRET,
       { 
-        expiresIn: (process.env.JWT_EXPIRES_IN || "1d") as any // 'any' bypasses strict type checking for the option
+        expiresIn: (process.env.JWT_EXPIRES_IN || "1d") as any,
+        issuer: process.env.JWT_ISSUER,
+        audience: process.env.JWT_AUDIENCE,
+        algorithm: "HS256",
       }
     );
 
@@ -172,14 +187,11 @@ export const getRecoveryQuestion = async (req: Request, res: Response) => {
     const userRepo = AppDataSource.getRepository(entity.User);
     const user = await userRepo.findOne({ where: { email: email.toLowerCase() } });
 
-    if (!user || !user.securityQuestion) {
-      return res.status(404).json({ message: "No security question configured for this user" });
+    if (!user?.securityQuestion) {
+      return res.status(200).json({ success: true, message: "If the account is configured, recovery instructions have been sent" });
     }
 
-    return res.status(200).json({
-      success: true,
-      securityQuestion: user.securityQuestion,
-    });
+    return res.status(200).json({ success: true, securityQuestion: user.securityQuestion });
   } catch (error) {
     logger.error({ err: error }, "Failed to retrieve recovery question");
     return res.status(500).json({ message: "Internal server error" });
@@ -201,6 +213,9 @@ export const resetPassword = async (req: Request, res: Response) => {
   try {
     if (!email || !securityAnswer || !newPassword) {
       return res.status(400).json({ message: "Missing required fields" });
+    }
+    if (typeof newPassword !== 'string' || newPassword.length < 12) {
+      return res.status(400).json({ message: "Password must be at least 12 characters" });
     }
 
     const userRepo = AppDataSource.getRepository(entity.User);

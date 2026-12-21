@@ -30,7 +30,15 @@ import { logger } from '../utils/logger';
  
    try {
      // Updated payload signature from number to string to seamlessly match your User UUID choice
-     const decoded = jwt.verify(token, process.env.JWT_SECRET as string) as { id: string };
+     if (!process.env.JWT_SECRET) {
+       return res.status(500).json({ message: "Server misconfiguration: auth secret missing" });
+     }
+     const decoded = jwt.verify(token, process.env.JWT_SECRET, {
+       algorithms: ["HS256"],
+       issuer: process.env.JWT_ISSUER,
+       audience: process.env.JWT_AUDIENCE,
+     }) as { id?: string };
+     if (!decoded.id) return res.status(401).json({ message: "Invalid token" });
 
      const userRepo = AppDataSource.getRepository(entity.User);
      
@@ -38,6 +46,9 @@ import { logger } from '../utils/logger';
      const found = await userRepo.findOne({ where: { id: decoded.id } });
      if (!found) {
        return res.status(401).json({ message: "User no longer exists" });
+     }
+     if (!found.isActive || found.deletedAt) {
+       return res.status(401).json({ message: "Account is inactive" });
      }
 
     // Sanitize and attach user info

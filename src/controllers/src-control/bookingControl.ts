@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import { AppDataSource } from '../../db/datasource';
 import { Booking, BookingStatus, Wallet, Transaction, TransactionType, TransactionStatus, Vehicle } from '../entity';
 import { logger } from '../../utils/logger'; 
+import { parseIsoDate } from '../../utils/validation';
 
 
 // CREATE A NEW BOOKING
@@ -16,18 +17,24 @@ export const createBooking = async (req: Request, res: Response) => {
   try {
     if (!vehicleId || !startDate || !endDate) return res.status(400).json({ message: 'Missing fields' });
 
-    const start = new Date(startDate);
-    const end = new Date(endDate);
+    const start = parseIsoDate(startDate);
+    const end = parseIsoDate(endDate);
+    if (!start || !end) throw new Error('INVALID_DATE');
+    if (start.getTime() < Date.now()) throw new Error('PAST_START_DATE');
+    if (end.getTime() <= start.getTime()) throw new Error('INVALID_DATE_RANGE');
     const totalDays = Math.ceil((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24));
 
     const bookingResult = await AppDataSource.transaction(async (tx) => {
       const vehicle = await tx.getRepository(Vehicle).createQueryBuilder('v').setLock('pessimistic_write').where('v.id = :id', { id: vehicleId }).getOne();
       if (!vehicle) throw new Error('VEHICLE_NOT_FOUND');
+      if (!vehicle.isAvailable) throw new Error('VEHICLE_UNAVAILABLE');
+      if (totalDays < vehicle.minRentDays || totalDays > vehicle.maxRentDays) throw new Error('INVALID_RENT_DURATION');
 
       const overlap = await tx.getRepository(Booking).createQueryBuilder('b')
         .where('b.vehicleId = :vId', { vId: vehicleId })
         .andWhere('b.status IN (:...s)', { s: [BookingStatus.PENDING, BookingStatus.PAID, BookingStatus.ACTIVE] })
-        .andWhere('((b.startDate <= :start AND b.endDate >= :start) OR (b.startDate <= :end AND b.endDate >= :end))', { start, end })
+        .andWhere('b.startDate <= :end', { end })
+        .andWhere('b.endDate >= :start', { start })
         .getOne();
       
       if (overlap) throw new Error('VEHICLE_ALREADY_BOOKED');
@@ -36,6 +43,7 @@ export const createBooking = async (req: Request, res: Response) => {
       if (!wallet) throw new Error('WALLET_NOT_FOUND');
 
       const totalPrice = Number(vehicle.dailyPrice) * totalDays;
+      if (!Number.isFinite(totalPrice) || totalPrice <= 0) throw new Error('INVALID_TOTAL_PRICE');
       if (Number(wallet.balance) < totalPrice) throw new Error('INSUFFICIENT_FUNDS');
 
       wallet.balance = Number(wallet.balance) - totalPrice;
@@ -92,7 +100,12 @@ export const cancelBooking = async (req: Request, res: Response) => {
 
   try {
     const result = await AppDataSource.transaction(async (tx) => {
-      const b = await tx.getRepository(Booking).findOne({ where: { id, customerId }, relations: { vehicle: true } });
+      const b = await tx.getRepository(Booking).createQueryBuilder('b')
+        .setLock('pessimistic_write')
+        .leftJoinAndSelect('b.vehicle', 'vehicle')
+        .where('b.id = :id', { id })
+        .andWhere('b.customerId = :customerId', { customerId })
+        .getOne();
       if (!b || b.status !== BookingStatus.PAID) throw new Error('INVALID_CANCEL');
 
       const wallet = await tx.getRepository(Wallet).createQueryBuilder('w').setLock('pessimistic_write').where('w.userId = :uId', { uId: customerId }).getOne();
@@ -107,7 +120,7 @@ export const cancelBooking = async (req: Request, res: Response) => {
 
       await tx.save(tx.getRepository(Transaction).create({
         walletId: wallet.id, amount: refund, type: TransactionType.CREDIT, status: TransactionStatus.SUCCESS,
-        description: `Refund: ${b.vehicle.brand}`, reference: `RFD-${crypto.randomBytes(6).toString('hex').toUpperCase()}`
+        description: `Refund: ${b.vehicle.brand}`, reference: `RFD-${b.id}`
       }));
 
       return { balance: wallet.balance };
@@ -130,13 +143,38 @@ export const updateBooking = async (req: Request, res: Response) => {
 
   try {
     const booking = await AppDataSource.transaction(async (tx) => {
-      const b = await tx.getRepository(Booking).findOne({ where: { id, customerId } });
+      const b = await tx.getRepository(Booking).createQueryBuilder('b')
+        .setLock('pessimistic_write')
+        .where('b.id = :id', { id })
+        .andWhere('b.customerId = :customerId', { customerId })
+        .getOne();
       if (!b) throw new Error('NOT_FOUND');
-      
-      const newEnd = new Date(newEndDate);
+      if (![BookingStatus.PAID, BookingStatus.ACTIVE].includes(b.status)) throw new Error('INVALID_EXTENSION_STATUS');
+
+      const newEnd = parseIsoDate(newEndDate);
+      if (!newEnd) throw new Error('INVALID_DATE');
+      if (newEnd.getTime() <= b.endDate.getTime()) throw new Error('INVALID_EXTENSION');
       const extraDays = Math.ceil((newEnd.getTime() - b.endDate.getTime()) / 86400000);
-      const dailyRate = Number(b.totalPrice) / Math.ceil((b.endDate.getTime() - b.startDate.getTime()) / 86400000);
+      const vehicle = await tx.getRepository(Vehicle).createQueryBuilder('v')
+        .setLock('pessimistic_write')
+        .where('v.id = :id', { id: b.vehicleId })
+        .getOne();
+      if (!vehicle) throw new Error('VEHICLE_NOT_FOUND');
+
+      const overlap = await tx.getRepository(Booking).createQueryBuilder('b')
+        .where('b.vehicleId = :vehicleId', { vehicleId: b.vehicleId })
+        .andWhere('b.id != :id', { id })
+        .andWhere('b.status IN (:...status)', { status: [BookingStatus.PENDING, BookingStatus.PAID, BookingStatus.ACTIVE] })
+        .andWhere('b.startDate <= :newEnd', { newEnd })
+        .andWhere('b.endDate >= :start', { start: b.startDate })
+        .getOne();
+      if (overlap) throw new Error('VEHICLE_ALREADY_BOOKED');
+
+      const totalDays = Math.ceil((newEnd.getTime() - b.startDate.getTime()) / 86400000);
+      if (totalDays < vehicle.minRentDays || totalDays > vehicle.maxRentDays) throw new Error('INVALID_RENT_DURATION');
+      const dailyRate = Number(vehicle.dailyPrice);
       const cost = extraDays * dailyRate;
+      if (!Number.isFinite(cost) || cost <= 0) throw new Error('INVALID_EXTENSION_COST');
 
       const wallet = await tx.getRepository(Wallet).createQueryBuilder('w').setLock('pessimistic_write').where('w.userId = :uId', { uId: customerId }).getOne();
       if (!wallet || Number(wallet.balance) < cost) throw new Error('FUNDS_ERROR');

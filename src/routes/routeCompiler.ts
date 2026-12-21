@@ -9,6 +9,9 @@ interface ExpressEndpoint {
 }
 
 export const routes = async(req: Request, res: Response) => {
+  if (process.env.NODE_ENV === 'production') {
+    return res.sendStatus(404);
+  }
   // Automatically scans Express internal routing table (works in production build)
   const rawEndpoints = listEndpoints(router) as ExpressEndpoint[];
 

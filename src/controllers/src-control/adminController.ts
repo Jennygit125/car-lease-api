@@ -155,6 +155,14 @@ export const getAuditLogs = async (req: Request, res: Response) => {
 
   const [logs, totalCount] = await AppDataSource.getRepository(AuditLog).findAndCount({
     relations: { admin: true },
+    select: {
+      id: true,
+      action: true,
+      targetEntityId: true,
+      ipAddress: true,
+      createdAt: true,
+      admin: { id: true, fullName: true, email: true },
+    } as any,
     order: { createdAt: 'DESC' },
     skip: (page - 1) * limit,
     take: limit,

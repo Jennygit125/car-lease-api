@@ -6,7 +6,8 @@ import {
   UpdateDateColumn, 
   ManyToOne,
   JoinColumn,
-  Index
+  Index,
+  Check
 } from 'typeorm';
 import { User } from './userEntity';
 import { Vehicle } from './vehicleEntity';
@@ -21,6 +22,8 @@ export enum BookingStatus {
 }
 
 @Entity('bookings')
+@Check('"totalPrice" > 0')
+@Check('"endDate" > "startDate"')
 export class Booking {
   @PrimaryGeneratedColumn('uuid')
   id!: string;

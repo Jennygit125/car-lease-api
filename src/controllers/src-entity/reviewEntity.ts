@@ -5,13 +5,16 @@ import {
   CreateDateColumn, 
   ManyToOne, 
   JoinColumn,
-  Index
+  Index,
+  Check
 } from "typeorm";
 import { User } from "./userEntity";
 import { Vehicle } from "./vehicleEntity";
 
 
 @Entity("reviews")
+@Index(['userId', 'vehicleId'], { unique: true })
+@Check('"rating" BETWEEN 1 AND 5')
 export class Review {
     @PrimaryGeneratedColumn("uuid")
     id!: string; //red is very ugly so had to tell typescript with ! that this is a neccesary field i suspect there is a mor efficent way for this ?

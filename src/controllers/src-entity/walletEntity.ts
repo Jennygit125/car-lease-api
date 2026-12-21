@@ -6,12 +6,15 @@ import {
   JoinColumn, 
   OneToMany,
   UpdateDateColumn,
-  Index
+  Index,
+  Check
 } from 'typeorm';
 import { User } from './userEntity';
 import { Transaction } from './transactionEntity';
 
 @Entity('wallets')
+@Check('"balance" >= 0')
+@Check('"pendingBalance" >= 0')
 export class Wallet {
   @PrimaryGeneratedColumn('uuid')
   id!: string;

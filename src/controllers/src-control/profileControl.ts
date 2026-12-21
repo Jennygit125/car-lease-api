@@ -80,6 +80,7 @@ export const deleteAccount = async (req: Request, res: Response) => {
 
     // Soft delete logic
     user.isActive = false; 
+    user.deletedAt = new Date();
     await userRepo.save(user);
 
     return res.status(200).json({

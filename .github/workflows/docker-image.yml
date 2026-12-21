@@ -43,4 +43,4 @@ jobs:
           docker pull ${{ secrets.DOCKER_HUB_USERNAME }}/my-app:latest
           docker stop my-running-container || true
           docker rm my-running-container || true
-          docker run -d --name my-running-container -p 80:80 ${{ secrets.DOCKER_HUB_USERNAME }}/my-app:latest
+          docker run -d --name my-running-container -p 80:3000 ${{ secrets.DOCKER_HUB_USERNAME }}/my-app:latest

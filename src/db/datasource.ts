@@ -20,6 +20,6 @@ export const AppDataSource = new DataSource({
   // Convert the Entities object into an array of classes for TypeORM
   entities: entityClasses,
   
-  migrations: [],
+  migrations: [process.cwd() + '/src/db/migrations/*.{ts,js}'],
   subscribers: [],
 });

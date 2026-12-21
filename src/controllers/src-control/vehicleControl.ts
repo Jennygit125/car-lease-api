@@ -3,6 +3,7 @@ import 'multer';
 import { AppDataSource } from '../../db/datasource';
 import { Vehicle } from '../entity';
 import { uploadToCloudinary } from '../../services/ImageUpload';
+import { parsePositiveMoney, parseIsoDate } from '../../utils/validation';
 
 
 //  REGISTER / CREATE A VEHICLE (WITH IMAGES)
@@ -20,6 +21,19 @@ export const createVehicle = async (req: Request, res: Response) => {
   try {
     if (!brand || !model || !year || !vin || !dailyPrice) {
       return res.status(400).json({ message: 'All required vehicle details must be provided' });
+    }
+
+    const numericYear = Number(year);
+    const numericPrice = parsePositiveMoney(dailyPrice);
+    const vinText = String(vin).trim();
+    if (!Number.isInteger(numericYear) || numericYear < 1886 || numericYear > new Date().getFullYear() + 1) {
+      return res.status(400).json({ message: 'Invalid vehicle year' });
+    }
+    if (!numericPrice) {
+      return res.status(400).json({ message: 'Daily price must be a positive amount with at most two decimal places' });
+    }
+    if (!/^[A-HJ-NPR-Z0-9]{17}$/i.test(vinText)) {
+      return res.status(400).json({ message: 'VIN must contain 17 alphanumeric characters' });
     }
 
     const vehicleRepo = AppDataSource.getRepository(Vehicle);
@@ -41,9 +55,9 @@ export const createVehicle = async (req: Request, res: Response) => {
     const newVehicle = vehicleRepo.create({
       brand,
       model,
-      year: Number(year),
-      vin,
-      dailyPrice: Number(dailyPrice),
+      year: numericYear,
+      vin: vinText,
+      dailyPrice: numericPrice,
       images: imageUrls, 
       ownerId,
     });
@@ -153,9 +167,27 @@ export const updateVehicle = async (req: Request, res: Response) => {
     // Update textual properties if provided
     if (brand) vehicle.brand = brand;
     if (model) vehicle.model = model;
-    if (year) vehicle.year = Number(year);
-    if (vin) vehicle.vin = vin;
-    if (dailyPrice) vehicle.dailyPrice = Number(dailyPrice);
+    if (year) {
+      const numericYear = Number(year);
+      if (!Number.isInteger(numericYear) || numericYear < 1886 || numericYear > new Date().getFullYear() + 1) {
+        return res.status(400).json({ message: 'Invalid vehicle year' });
+      }
+      vehicle.year = numericYear;
+    }
+    if (vin) {
+      const vinText = String(vin).trim();
+      if (!/^[A-HJ-NPR-Z0-9]{17}$/i.test(vinText)) {
+        return res.status(400).json({ message: 'VIN must contain 17 alphanumeric characters' });
+      }
+      vehicle.vin = vinText;
+    }
+    if (dailyPrice !== undefined) {
+      const numericPrice = parsePositiveMoney(dailyPrice);
+      if (!numericPrice) {
+        return res.status(400).json({ message: 'Daily price must be a positive amount with at most two decimal places' });
+      }
+      vehicle.dailyPrice = numericPrice;
+    }
     if (isAvailable !== undefined) vehicle.isAvailable = isAvailable === 'true' || isAvailable === true;
 
     // Handle new images if uploaded

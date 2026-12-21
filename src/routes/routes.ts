@@ -19,8 +19,11 @@ import {
   adminCtrl
 } from '../controllers/control'; 
 import { validateWallet } from '../validators/wallet';
+import { verifyPaystackSignature } from '../validators/wallet';
 
 const apiRouter = Router();
+
+apiRouter.post('/payments/paystack/webhook', verifyPaystackSignature, walletCtrl.paystackWebhook);
 
 // Route Discovery
 apiRouter.get('/routes', routes);

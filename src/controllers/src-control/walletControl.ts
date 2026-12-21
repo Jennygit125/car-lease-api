@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import { AppDataSource } from '../../db/datasource';
 import { Wallet, Transaction, TransactionType, TransactionStatus } from '../entity';
 import axios from 'axios';
+import { parsePositiveMoney } from '../../utils/validation';
  
 const generateMicroDeposits = (): [number, number] => {
   const dep1 = crypto.randomInt(1, 100); // Safe 1 to 99 cents
@@ -29,6 +30,9 @@ export const linkBankAccount = async (req: Request, res: Response) => {
 
   if (!bankName || !accountNumber || !accountName) {
     return res.status(400).json({ message: 'Missing bankName, accountNumber, or accountName.' });
+  }
+  if (typeof accountNumber !== 'string' || !/^\d{10,20}$/.test(accountNumber.trim())) {
+    return res.status(400).json({ message: 'Account number must contain 10 to 20 digits.' });
   }
 
   try {
@@ -178,9 +182,9 @@ export const withdrawFunds = async (req: Request, res: Response) => {
     return res.status(401).json({ message: 'Unauthorized.' });
   }
 
-  const withdrawAmount = Number(amount);
-  if (!Number.isInteger(withdrawAmount) || withdrawAmount <= 0) {
-    return res.status(400).json({ message: 'Withdrawal amount must be a positive integer.' });
+  const withdrawAmount = typeof amount === 'number' ? amount : Number(amount);
+  if (!Number.isSafeInteger(withdrawAmount) || withdrawAmount <= 0) {
+    return res.status(400).json({ message: 'Withdrawal amount must be a positive integer in Kobo.' });
   }
 
   const reference = `WDL-${crypto.randomBytes(12).toString('hex').toUpperCase()}`;
@@ -201,9 +205,7 @@ export const withdrawFunds = async (req: Request, res: Response) => {
       const currentBalance = Number(wallet.balance);
       if (currentBalance < withdrawAmount) throw new Error('INSUFFICIENT_FUNDS');
 
-      // Update balance safely
-      const newBalance = currentBalance - withdrawAmount;
-      wallet.balance = newBalance.toString() as any;
+      wallet.pendingBalance = Number(wallet.pendingBalance || 0) + withdrawAmount;
       await transactionalEntityManager.save(wallet);
 
       // Log Ledger Entry as PENDING first
@@ -217,13 +219,13 @@ export const withdrawFunds = async (req: Request, res: Response) => {
       });
 
       await transactionalEntityManager.save(logEntry);
-      return { newBalance, logEntry };
+      return { newBalance: currentBalance, logEntry };
     });
 
     // Network Outbound Trigger (Safely OUTSIDE DB transaction lock)
     try {
       // Example using Paystack Transfer Feature
-      await axios.post('https://paystack.co', {
+      await axios.post('https://api.paystack.co/transfer', {
         source: "balance",
         reason: "Wallet Withdrawal",
         amount: withdrawAmount, // e.g., in Kobo
@@ -242,21 +244,24 @@ export const withdrawFunds = async (req: Request, res: Response) => {
 
     } catch (gatewayError: any) {
       console.error('Payment Gateway Disconnection:', gatewayError?.response?.data || gatewayError.message);
-      
-      // CRITICAL: reverse the balance immediately if the gateway rejects instantly
-      await AppDataSource.transaction(async (tx) => {
-        const wallet = await tx.getRepository(Wallet).findOne({ where: { userId } });
-        if (wallet) {
-          wallet.balance = (Number(wallet.balance) + withdrawAmount).toString() as any;
-          await tx.save(wallet);
-        }
-        await tx.getRepository(Transaction).update({ reference }, { 
-          status: TransactionStatus.FAILED,
-          description: 'Gateway initialization rejected. Refunded.'
+      if (gatewayError?.response) {
+        await AppDataSource.transaction(async (tx) => {
+          await tx.getRepository(Transaction).update({ reference }, {
+            status: TransactionStatus.FAILED,
+            description: 'Payout provider rejected request.'
+          });
+          const wallet = await tx.getRepository(Wallet).createQueryBuilder('wallet')
+            .setLock('pessimistic_write')
+            .where('wallet.userId = :userId', { userId })
+            .getOne();
+          if (wallet) {
+            wallet.pendingBalance = Math.max(0, Number(wallet.pendingBalance || 0) - withdrawAmount);
+            await tx.save(wallet);
+          }
         });
-      });
-
-      return res.status(502).json({ message: 'Payout engine rejected request. Funds reversed.' });
+        return res.status(502).json({ message: 'Payout request rejected; no balance change was made.' });
+      }
+      return res.status(202).json({ success: true, pending: true, reference });
     }
 
   } catch (error: any) {
@@ -313,7 +318,11 @@ export const getWallet = async (req: Request, res: Response) => {
 
 export const depositFunds = async (req: Request, res: Response) => {
   const userId = req.user?.id;
-  const { amount } = req.body; // Amount in Naira
+  const { amount } = req.body;
+  const nairaAmount = parsePositiveMoney(amount);
+  if (!nairaAmount) {
+    return res.status(400).json({ message: 'Deposit amount must be a positive value with at most two decimal places.' });
+  }
 
   try {
     const reference = `DEP-${crypto.randomBytes(8).toString('hex').toUpperCase()}`;
@@ -321,7 +330,7 @@ export const depositFunds = async (req: Request, res: Response) => {
     // Initiate with Paystack
     const paystackRes = await axios.post('https://api.paystack.co/transaction/initialize', {
       email: req.user?.email, 
-      amount: Math.round(Number(amount) * 100), // Convert to Kobo
+      amount: Math.round(nairaAmount * 100),
       reference
     }, {
       headers: { Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}` }
@@ -330,7 +339,7 @@ export const depositFunds = async (req: Request, res: Response) => {
     // Log as PENDING in  DB
     await AppDataSource.getRepository(Transaction).save({
       walletId: (await getWalletId(userId!)), // Helper to find wallet
-      amount: amount * 100, // Store in cents
+      amount: nairaAmount,
       type: TransactionType.CREDIT,
       status: TransactionStatus.PENDING,
       reference
@@ -347,6 +356,64 @@ export const depositFunds = async (req: Request, res: Response) => {
   }
   return res.status(500).json({ message: 'Internal server error.' });
 }
+};
+
+
+export const paystackWebhook = async (req: Request, res: Response) => {
+  const event = req.body?.event;
+  const data = req.body?.data;
+  const reference = typeof data?.reference === 'string' ? data.reference : '';
+  if (!reference) return res.sendStatus(400);
+
+  try {
+    await AppDataSource.transaction(async (tx) => {
+      const transactionRepo = tx.getRepository(Transaction);
+      const transaction = await transactionRepo.createQueryBuilder('transaction')
+        .setLock('pessimistic_write')
+        .where('transaction.reference = :reference', { reference })
+        .getOne();
+      if (!transaction) return;
+      if (transaction.status !== TransactionStatus.PENDING) return;
+
+      const wallet = await tx.getRepository(Wallet).createQueryBuilder('wallet')
+        .setLock('pessimistic_write')
+        .where('wallet.id = :id', { id: transaction.walletId })
+        .getOne();
+      if (!wallet) throw new Error('WALLET_NOT_FOUND');
+
+      if (event === 'charge.success') {
+        if (data.status !== 'success') return;
+        if (transaction.type !== TransactionType.CREDIT) return;
+        wallet.balance = Number(wallet.balance) + Number(transaction.amount);
+        await tx.save(wallet);
+        transaction.status = TransactionStatus.SUCCESS;
+      } else if (event === 'transfer.success') {
+        if (data.status !== 'success') return;
+        if (transaction.type !== TransactionType.DEBIT) return;
+        const amount = Number(transaction.amount);
+        const pending = Number(wallet.pendingBalance || 0);
+        if (pending < amount || Number(wallet.balance) < amount) throw new Error('WALLET_INCONSISTENT');
+        wallet.pendingBalance = pending - amount;
+        wallet.balance = Number(wallet.balance) - amount;
+        await tx.save(wallet);
+        transaction.status = TransactionStatus.SUCCESS;
+      } else if (event === 'transfer.failed' || event === 'transfer.reversed') {
+        if (transaction.type === TransactionType.DEBIT) {
+          wallet.pendingBalance = Math.max(0, Number(wallet.pendingBalance || 0) - Number(transaction.amount));
+          await tx.save(wallet);
+        }
+        transaction.status = TransactionStatus.FAILED;
+      } else {
+        return;
+      }
+
+      await tx.save(transaction);
+    });
+    return res.sendStatus(200);
+  } catch (error) {
+    console.error('Paystack webhook processing failed');
+    return res.sendStatus(500);
+  }
 };
 
 
